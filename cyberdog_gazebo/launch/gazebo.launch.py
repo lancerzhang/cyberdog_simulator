@@ -42,7 +42,10 @@ def launch_setup(context, *args, **kwargs):
     # env
     my_env = os.environ.copy()
     my_env["GAZEBO_MODEL_PATH"] = os.path.join(pkg_share, 'model')
-    my_env["GAZEBO_PLUGIN_PATH"] = os.path.join(get_package_prefix('cyberdog_gazebo'), 'lib')
+    my_env["GAZEBO_PLUGIN_PATH"] = os.pathsep.join(filter(None, (
+        os.path.join(get_package_prefix('cyberdog_gazebo'), 'lib'),
+        my_env.get("GAZEBO_PLUGIN_PATH", ""),
+    )))
 
     # world
     world_path = os.path.join(pkg_share, 'world', wname+'.world')
@@ -71,6 +74,7 @@ def launch_setup(context, *args, **kwargs):
             'paused': LaunchConfiguration('paused'),
             'use_sim_time': LaunchConfiguration('use_sim_time'),
             'headless': LaunchConfiguration('headless'),
+            'force_system': 'false',
             'env': my_env
         }.items()
     )

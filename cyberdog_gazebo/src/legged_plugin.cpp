@@ -77,6 +77,21 @@ namespace gazebo
 
     force_node_ = std::make_shared<GazeboNode>("force_node");
     for_sub_ = force_node_->create_subscription<cyberdog_msg::msg::ApplyForce>("apply_force", 10, std::bind(&LeggedPlugin::ForceHandler,this,std::placeholders::_1));
+    v11_torque_sub_ = force_node_->create_subscription<cyberdog_msg::msg::YamlParam>(
+        "v11_joint_torque", 10,
+        std::bind(&LeggedPlugin::V11TorqueHandler, this, std::placeholders::_1));
+    v13_teacher_command_pub_ =
+        force_node_->create_publisher<cyberdog_msg::msg::YamlParam>(
+            "v13_teacher_joint_command",
+            rclcpp::QoS(1).reliable());
+    v13_foot_force_pub_ =
+        force_node_->create_publisher<cyberdog_msg::msg::YamlParam>(
+            "v13_physical_foot_force",
+            rclcpp::QoS(1).reliable());
+    v13_torque_safety_pub_ =
+        force_node_->create_publisher<cyberdog_msg::msg::YamlParam>(
+            "v13_torque_safety",
+            rclcpp::QoS(10).reliable());
     node_executor_->AddNode(force_node_);
 
     // Initialize the sender and recieve of simulator parameters
@@ -95,7 +110,7 @@ namespace gazebo
       if (sensors_[i]->ScopedName().find("::" + model_->GetName() + "::") != std::string::npos)
       {
         sensors_attached_to_robot_.push_back(sensors_[i]);
-        std::cout << sensors_attached_to_robot_[i]->ScopedName() << std::endl;
+        std::cout << sensors_attached_to_robot_.back()->ScopedName() << std::endl;
       }
     }
 
@@ -366,6 +381,7 @@ namespace gazebo
   {
     // Receive joint command by sharedmemory from contorl program 
     SpiCommand cmd = simparam_->ReceiveSMData();
+    std::array<double, 12> teacher_effort{};
 
     // Calculate motor torque by joint command 
     for (int i = 0; i < 4; i++) {
@@ -373,6 +389,139 @@ namespace gazebo
       double abad_effort = cmd.kp_abad[i] * (cmd.q_des_abad[i] - q_ctrl_[kleg_map[i]*3]) + cmd.kd_abad[i] * (cmd.qd_des_abad[i] - dq_ctrl_[kleg_map[i]*3]) + cmd.tau_abad_ff[i];
       double hip_effort = -(cmd.kp_hip[i] * (cmd.q_des_hip[i] - q_ctrl_[kleg_map[i]*3+1]) + cmd.kd_hip[i] * (cmd.qd_des_hip[i] - dq_ctrl_[kleg_map[i]*3+1]) + cmd.tau_hip_ff[i]);
       double knee_effort = -(cmd.kp_knee[i] * (cmd.q_des_knee[i] - q_ctrl_[kleg_map[i]*3+2]) + cmd.kd_knee[i] * (cmd.qd_des_knee[i] - dq_ctrl_[kleg_map[i]*3+2]) + cmd.tau_knee_ff[i]);
+      teacher_effort[i * 3] = abad_effort;
+      teacher_effort[i * 3 + 1] = -hip_effort;
+      teacher_effort[i * 3 + 2] = -knee_effort;
+
+      std::lock_guard<std::mutex> v13_guard(v13_torque_mutex_);
+      const bool command_fresh =
+          std::chrono::steady_clock::now() - v11_torque_seen_
+              < std::chrono::milliseconds(50);
+      const bool v13_safety_enabled = v11_torque_damping_;
+      uint16_t active_mask = command_fresh ? v11_torque_mask_ : 0;
+      // Low-gain viscous tone is sufficient at the 1 kHz final-force layer.
+      // The former 1.75/3.5 gains repeatedly crossed zero on a prone contact
+      // and kept the LCM joint speed oscillating at 2-5 rad/s for tens of
+      // seconds after a soft stop.
+      static constexpr std::array<double, 3> damping_gain = {0.4, 0.8, 0.8};
+      static constexpr std::array<double, 12> joint_lower = {
+          -.6807, -2.7926, .5235, -.6807, -2.7926, .5235,
+          -.6807, -3.1417, .5235, -.6807, -3.1417, .5235};
+      static constexpr std::array<double, 12> joint_upper = {
+          .6807, 1.3265, 2.5308, .6807, 1.3265, 2.5308,
+          .6807, .9775, 2.5308, .6807, .9775, 2.5308};
+      static constexpr double torque_limit = 7.2;
+      uint16_t soft_mask = 0;
+      uint16_t hard_mask = 0;
+      int hard_reason = 0;
+      double worst_speed = 0.0;
+      for (int logical = 0; logical < 12; ++logical) {
+        const int leg = logical / 3;
+        const int axis = logical % 3;
+        const double q = q_ctrl_[kleg_map[leg] * 3 + axis];
+        const double qd = dq_ctrl_[kleg_map[leg] * 3 + axis];
+        worst_speed = std::max(worst_speed, std::abs(qd));
+        const double safety = std::clamp(
+            -damping_gain[axis] * qd, -torque_limit, torque_limit);
+        v13_safety_torque_[logical] = v13_safety_enabled ? safety : 0.0;
+        if (!v13_safety_enabled) continue;
+        if (!std::isfinite(q) || !std::isfinite(qd)) {
+          hard_mask |= uint16_t(1u << logical);
+          hard_reason = 1;
+        } else if (q < joint_lower[logical] - .02 || q > joint_upper[logical] + .02) {
+          hard_mask |= uint16_t(1u << logical);
+          hard_reason = 2;
+        } else if (std::abs(qd) > 15.0) {
+          hard_mask |= uint16_t(1u << logical);
+          hard_reason = 3;
+        }
+        const double dissipative_power = safety * qd;
+        if (dissipative_power > .01) ++v13_positive_power_steps_[logical];
+        else v13_positive_power_steps_[logical] = 0;
+        if (v13_positive_power_steps_[logical] >= 5) {
+          hard_mask |= uint16_t(1u << logical);
+          hard_reason = 4;
+        }
+        if (!v13_recovery_mask_) {
+          const bool selected = (active_mask & (1u << logical)) != 0;
+          if (std::abs(qd) >= (selected ? 6.0 : 3.0))
+            soft_mask |= uint16_t(1u << logical);
+          const double displacement = q - v13_action_start_q_[logical];
+          // Unload before crossing the developmental displacement cap. Waiting
+          // for the sampled position to cross it permits momentum overshoot.
+          const double projected_displacement = displacement + qd * .02;
+          if (selected && v13_max_delta_rad_ > 0.0
+              && (std::abs(displacement) >= v13_max_delta_rad_
+                  || std::abs(projected_displacement) >= v13_max_delta_rad_))
+            soft_mask |= uint16_t(1u << logical);
+        }
+      }
+      int event_code = 0;
+      uint16_t event_mask = 0;
+      int64_t event_episode = v13_episode_id_;
+      if (i == 0 && hard_mask) {
+        event_code = 3;
+        event_mask = hard_mask;
+        event_episode = v13_recovery_mask_
+            ? v13_recovery_episode_id_ : v13_episode_id_;
+        v13_blocked_episode_id_ = event_episode;
+        v13_recovery_mask_ = 0x0fff;
+        active_mask = 0;
+      } else if (i == 0 && soft_mask) {
+        event_code = 1;
+        event_mask = soft_mask;
+        v13_recovery_source_mask_ = active_mask;
+        v13_recovery_mask_ = 0x0fff;
+        v13_recovery_episode_id_ = v13_episode_id_;
+        v13_blocked_episode_id_ = v13_episode_id_;
+        v13_settled_steps_ = 0;
+        active_mask = 0;
+      } else if (i == 0 && v13_recovery_mask_) {
+        active_mask = 0;
+        if (worst_speed < .25) ++v13_settled_steps_;
+        else v13_settled_steps_ = 0;
+        if (v13_settled_steps_ >= 300) {
+          event_code = 2;
+          event_mask = v13_recovery_mask_;
+          event_episode = v13_recovery_episode_id_;
+          v13_recovery_mask_ = 0;
+          v13_recovery_source_mask_ = 0;
+          v13_settled_steps_ = 0;
+        }
+      }
+      if (v13_recovery_mask_) active_mask = 0;
+      const auto overlay_effort = [&](int logical) {
+        const double exploration =
+            (active_mask & (1u << logical)) ? v11_torque_[logical] : 0.0;
+        return std::clamp(
+            exploration + v13_safety_torque_[logical],
+            -torque_limit, torque_limit);
+      };
+      bool v13_override = false;
+      double v13_abad_overlay = 0.0, v13_hip_overlay = 0.0;
+      double v13_knee_overlay = 0.0;
+      if (v13_safety_enabled || active_mask) {
+        v13_override = true;
+        v13_abad_overlay = overlay_effort(i * 3);
+        v13_hip_overlay = overlay_effort(i * 3 + 1);
+        v13_knee_overlay = overlay_effort(i * 3 + 2);
+      }
+      const bool periodic_safety =
+          i == 3 && ++v13_safety_sequence_ % 10 == 0;
+      if (event_code || periodic_safety) {
+        cyberdog_msg::msg::YamlParam safety;
+        safety.name = "v13_torque_safety";
+        safety.kind = cyberdog_msg::msg::YamlParam::VEC_X_DOUBLE;
+        safety.s64_value = static_cast<int64_t>(v13_recovery_mask_)
+            | (static_cast<int64_t>(event_code) << 12)
+            | (static_cast<int64_t>(hard_reason) << 16)
+            | (static_cast<int64_t>(event_mask) << 20);
+        safety.is_user = event_episode;
+        safety.double_value = worst_speed;
+        for (int joint = 0; joint < 12; ++joint)
+          safety.vecxd_value[joint] = v13_safety_torque_[joint];
+        v13_torque_safety_pub_->publish(safety);
+      }
 
 
       if(use_TNcurve_motormodel_){
@@ -387,13 +536,71 @@ namespace gazebo
           knee_effort = motor_.CerrentLoopResponse(knee_effort,dq_[kleg_map[i]*3+2],kleg_map[i]*3+2);
        }
 
+      // The safety overlay is deliberately the final operation before
+      // SetForce: no controller or motor-response model may change its sign.
+      if (v13_override) {
+        if (v11_torque_residual_) {
+          abad_effort += v13_abad_overlay;
+          hip_effort -= v13_hip_overlay;
+          knee_effort -= v13_knee_overlay;
+        } else {
+          abad_effort = v13_abad_overlay;
+          hip_effort = -v13_hip_overlay;
+          knee_effort = -v13_knee_overlay;
+        }
+      }
       joint_map_[joint_names_[kleg_map[i]*3]]->SetForce(index, abad_effort);
       joint_map_[joint_names_[kleg_map[i]*3+1]]->SetForce(index, hip_effort);
       joint_map_[joint_names_[kleg_map[i]*3+2]]->SetForce(index, knee_effort);    
     }
+    if (++v13_teacher_command_counter_ % 25 == 0) {
+      cyberdog_msg::msg::YamlParam message;
+      message.name = "v13_teacher_joint_command";
+      message.kind = cyberdog_msg::msg::YamlParam::VEC_X_DOUBLE;
+      for (size_t joint = 0; joint < teacher_effort.size(); ++joint)
+        message.vecxd_value[joint] = teacher_effort[joint];
+      v13_teacher_command_pub_->publish(message);
+      message.name = "v13_physical_foot_force";
+      for (size_t axis = 0; axis < 12; ++axis)
+        message.vecxd_value[axis] = lcm_sim_handler_.f_foot[axis];
+      v13_foot_force_pub_->publish(message);
+    }
 
   }
 
+  void LeggedPlugin::V11TorqueHandler(const cyberdog_msg::msg::YamlParam::SharedPtr msg)
+  {
+    if (msg->name != "v11_joint_torque" || msg->kind != cyberdog_msg::msg::YamlParam::VEC_X_DOUBLE)
+      return;
+    std::lock_guard<std::mutex> guard(v13_torque_mutex_);
+    for (size_t i = 0; i < v11_torque_.size(); ++i)
+      v11_torque_[i] = msg->vecxd_value[i];
+    const uint16_t flags = static_cast<uint16_t>(msg->s64_value);
+    const uint16_t requested_mask = flags & 0x0fff;
+    const int64_t requested_episode = msg->is_user;
+    const bool new_episode = requested_episode != v13_episode_id_;
+    if (new_episode && requested_mask) {
+      for (int logical = 0; logical < 12; ++logical) {
+        const int leg = logical / 3;
+        v13_action_start_q_[logical] =
+            q_ctrl_[kleg_map[leg] * 3 + logical % 3];
+      }
+    }
+    v13_episode_id_ = requested_episode;
+    v13_max_delta_rad_ = std::max(0.0, msg->double_value);
+    v11_torque_mask_ =
+        (v13_recovery_mask_ || requested_episode == v13_blocked_episode_id_)
+        ? 0 : requested_mask;
+    v11_torque_residual_ = (flags & (1u << 12)) != 0;
+    v11_torque_damping_ = (flags & (1u << 13)) != 0;
+    if (!v11_torque_damping_) {
+      v13_recovery_mask_ = 0;
+      v13_recovery_source_mask_ = 0;
+      v13_blocked_episode_id_ = 0;
+      v13_settled_steps_ = 0;
+    }
+    v11_torque_seen_ = std::chrono::steady_clock::now();
+  }
   void LeggedPlugin::GetContactForce4()
   {
     _contact_force contact_force_fl_;

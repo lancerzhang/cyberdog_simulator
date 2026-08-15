@@ -27,13 +27,23 @@ Panels:
     Name: Time
     SyncMode: 0
     SyncSource: ""
-  - Class: cyberdog_simulator_panel/SimPanel
-    Name: SimPanel
-  - Class: cyberdog_control_panel/ControlPanel
-    Name: ControlPanel
 Visualization Manager:
   Class: ""
   Displays:
+    - Class: rviz_default_plugins/Image
+      Enabled: true
+      Max Value: 1
+      Median window: 5
+      Min Value: 0
+      Name: CyberDog First Person
+      Normalize Range: true
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Best Effort
+        Value: /cyberdog/camera/front/image_raw
+      Value: true
     - Alpha: 0.5
       Cell Size: 1
       Class: rviz_default_plugins/Grid

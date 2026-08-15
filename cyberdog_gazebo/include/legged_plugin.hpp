@@ -12,8 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <algorithm>
 #include <functional>
 #include <memory>
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <mutex>
 
 #include <gazebo/gazebo.hh>
 #include <gazebo/physics/physics.hh>
@@ -26,6 +31,7 @@
 #include "lcmhandler.hpp"
 
 #include <cyberdog_msg/msg/apply_force.hpp>
+#include <cyberdog_msg/msg/yaml_param.hpp>
 
 namespace gazebo
 {
@@ -83,6 +89,8 @@ namespace gazebo
      * 
      */
     void SetJointCom();
+
+    void V11TorqueHandler(const cyberdog_msg::msg::YamlParam::SharedPtr msg);
 
     /**
      * @brief Handle gamepad command lcm messages 
@@ -143,6 +151,32 @@ namespace gazebo
     // ApplyForce topic subscription
     std::shared_ptr<GazeboNode> force_node_;
     rclcpp::Subscription<cyberdog_msg::msg::ApplyForce>::SharedPtr for_sub_;    
+    rclcpp::Subscription<cyberdog_msg::msg::YamlParam>::SharedPtr v11_torque_sub_;
+    rclcpp::Publisher<cyberdog_msg::msg::YamlParam>::SharedPtr
+        v13_teacher_command_pub_;
+    rclcpp::Publisher<cyberdog_msg::msg::YamlParam>::SharedPtr
+        v13_foot_force_pub_;
+    rclcpp::Publisher<cyberdog_msg::msg::YamlParam>::SharedPtr
+        v13_torque_safety_pub_;
+    std::array<double, 12> v11_torque_{};
+    uint16_t v11_torque_mask_{};
+    bool v11_torque_residual_{};
+    bool v11_torque_damping_{};
+    std::chrono::steady_clock::time_point v11_torque_seen_{};
+    uint32_t v13_teacher_command_counter_{};
+    std::array<double, 12> v13_action_start_q_{};
+    std::array<double, 12> v13_safety_torque_{};
+    uint16_t v13_recovery_mask_{};
+    uint16_t v13_recovery_source_mask_{};
+    int64_t v13_episode_id_{};
+    int64_t v13_recovery_episode_id_{};
+    int64_t v13_blocked_episode_id_{};
+    double v13_max_delta_rad_{};
+    uint32_t v13_settled_steps_{};
+    std::array<uint32_t, 12> v13_positive_power_steps_{};
+    uint32_t v13_safety_sequence_{};
+    std::mutex v13_torque_mutex_;
+    static constexpr int v13_torque_safety_schema_ = 2;
     _apply_force apply_force_;
 
     // Shared memory message
