@@ -47,7 +47,7 @@ int main(int argc, char** argv){
     if(!lcm_.good())
         return 1;
 
-    gamepad_lcmt gamepad_lcm_type;
+    gamepad_lcmt gamepad_lcm_type{};
     char key;
     
     while(1){

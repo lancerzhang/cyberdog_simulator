@@ -6,6 +6,7 @@
     <xacro:include filename="const.xacro" />
     <xacro:include filename="leg.xacro" />
     <xacro:include filename="gazebo.xacro" />
+    <xacro:include filename="stream_learner_camera.xacro" />
 
     <link name="base_link">
         <visual>

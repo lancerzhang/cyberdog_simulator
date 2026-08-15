@@ -1,0 +1,8 @@
+# Local migration backups made by Stream Learner's legacy overlay installer.
+*.stream-learner-pre-v13.bak
+
+# ROS/colcon and Gazebo generated artefacts.
+build/
+install/
+log/
+*.log

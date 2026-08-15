@@ -64,8 +64,8 @@ int main(int argc, char** argv){
     sleep(1);
 
     //apply force on FrontLeft leg
-    std::array<double, 3> rel_pos_;
-    std::array<double, 3> force_;
+    std::array<double, 3> rel_pos_{};
+    std::array<double, 3> force_{};
     force_[2] = 20;
 
     force_message_.link_name = "FL_knee";
@@ -78,7 +78,7 @@ int main(int argc, char** argv){
     sleep(5);
 
     //change roll angle of body in locomtion
-    std::array<double, 12> vecxd_value_;
+    std::array<double, 12> vecxd_value_{};
     vecxd_value_[0] = 0.2;
     vecxd_value_[2] = 0.25;
 
