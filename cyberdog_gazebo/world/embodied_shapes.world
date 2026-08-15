@@ -21,6 +21,50 @@
     <model name="green_box"><static>true</static><pose>2.5 0.65 0.25 0 0 0</pose><link name="body"><visual name="visual"><geometry><box><size>0.5 0.5 0.5</size></box></geometry><material><ambient>0 1 0 1</ambient><diffuse>0 1 0 1</diffuse></material></visual><collision name="collision"><geometry><box><size>0.5 0.5 0.5</size></box></geometry></collision></link></model>
     <model name="blue_cylinder"><static>true</static><pose>3.2 0 0.3 0 0 0</pose><link name="body"><visual name="visual"><geometry><cylinder><radius>0.25</radius><length>0.6</length></cylinder></geometry><material><ambient>0 0 1 1</ambient><diffuse>0 0 1 1</diffuse></material></visual><collision name="collision"><geometry><cylinder><radius>0.25</radius><length>0.6</length></cylinder></geometry></collision></link></model>
 
+    <!-- Directionally asymmetric, static visual reference arena.  The floor
+         paint has no collision and therefore cannot create a physical result
+         that the learner mistakes for its own action.  Tall beacons provide
+         near/mid-field parallax after the dog crawls away from its spawn, and
+         four differently coloured walls keep texture on the far horizon. -->
+    <model name="static_visual_reference_arena">
+      <static>true</static>
+      <link name="landmarks">
+        <!-- Non-colliding floor paint: unique colours and shapes by direction. -->
+        <visual name="floor_north"><pose>0 1.55 0.006 0 0 0.25</pose><cast_shadows>false</cast_shadows><geometry><box><size>0.32 0.95 0.01</size></box></geometry><material><ambient>1 0.55 0.02 1</ambient><diffuse>1 0.55 0.02 1</diffuse></material></visual>
+        <visual name="floor_south"><pose>0 -1.75 0.006 0 0 -0.35</pose><cast_shadows>false</cast_shadows><geometry><box><size>0.70 0.28 0.01</size></box></geometry><material><ambient>0.75 0.05 0.9 1</ambient><diffuse>0.75 0.05 0.9 1</diffuse></material></visual>
+        <visual name="floor_west"><pose>-1.65 0 0.006 0 0 0.78</pose><cast_shadows>false</cast_shadows><geometry><box><size>0.25 1.10 0.01</size></box></geometry><material><ambient>1 0.9 0.05 1</ambient><diffuse>1 0.9 0.05 1</diffuse></material></visual>
+        <visual name="floor_east"><pose>1.55 0 0.006 0 0 -0.62</pose><cast_shadows>false</cast_shadows><geometry><box><size>0.28 0.75 0.01</size></box></geometry><material><ambient>0.05 0.85 0.95 1</ambient><diffuse>0.05 0.85 0.95 1</diffuse></material></visual>
+        <visual name="floor_northwest"><pose>-1.35 1.35 0.006 0 0 0</pose><cast_shadows>false</cast_shadows><geometry><box><size>0.55 0.55 0.01</size></box></geometry><material><ambient>0.95 0.15 0.10 1</ambient><diffuse>0.95 0.15 0.10 1</diffuse></material></visual>
+        <visual name="floor_southeast"><pose>1.45 -1.40 0.006 0 0 0.78</pose><cast_shadows>false</cast_shadows><geometry><box><size>0.65 0.22 0.01</size></box></geometry><material><ambient>0.15 0.95 0.25 1</ambient><diffuse>0.15 0.95 0.25 1</diffuse></material></visual>
+
+        <!-- Physical mid-field beacons, kept well outside the toy ring. -->
+        <visual name="beacon_north_visual"><pose>0 2.8 0.70 0 0 0</pose><geometry><box><size>0.38 0.38 1.40</size></box></geometry><material><ambient>1 0.35 0.02 1</ambient><diffuse>1 0.35 0.02 1</diffuse></material></visual>
+        <collision name="beacon_north_collision"><pose>0 2.8 0.70 0 0 0</pose><geometry><box><size>0.38 0.38 1.40</size></box></geometry></collision>
+        <visual name="beacon_south_visual"><pose>0 -2.7 0.55 0 0 0</pose><geometry><cylinder><radius>0.25</radius><length>1.10</length></cylinder></geometry><material><ambient>0.85 0.05 0.85 1</ambient><diffuse>0.85 0.05 0.85 1</diffuse></material></visual>
+        <collision name="beacon_south_collision"><pose>0 -2.7 0.55 0 0 0</pose><geometry><cylinder><radius>0.25</radius><length>1.10</length></cylinder></geometry></collision>
+        <visual name="beacon_west_visual"><pose>-2.75 0 0.85 0 0 0</pose><geometry><cylinder><radius>0.22</radius><length>1.70</length></cylinder></geometry><material><ambient>1 0.9 0.02 1</ambient><diffuse>1 0.9 0.02 1</diffuse></material></visual>
+        <collision name="beacon_west_collision"><pose>-2.75 0 0.85 0 0 0</pose><geometry><cylinder><radius>0.22</radius><length>1.70</length></cylinder></geometry></collision>
+        <visual name="beacon_northwest_visual"><pose>-2.15 2.05 0.48 0 0 0.35</pose><geometry><box><size>0.70 0.30 0.96</size></box></geometry><material><ambient>0.05 0.85 0.95 1</ambient><diffuse>0.05 0.85 0.95 1</diffuse></material></visual>
+        <collision name="beacon_northwest_collision"><pose>-2.15 2.05 0.48 0 0 0.35</pose><geometry><box><size>0.70 0.30 0.96</size></box></geometry></collision>
+        <visual name="beacon_southwest_visual"><pose>-2.20 -2.15 0.62 0 0 0</pose><geometry><cylinder><radius>0.32</radius><length>1.24</length></cylinder></geometry><material><ambient>0.95 0.08 0.05 1</ambient><diffuse>0.95 0.08 0.05 1</diffuse></material></visual>
+        <collision name="beacon_southwest_collision"><pose>-2.20 -2.15 0.62 0 0 0</pose><geometry><cylinder><radius>0.32</radius><length>1.24</length></cylinder></geometry></collision>
+        <visual name="beacon_northeast_visual"><pose>2.25 2.15 0.95 0 0 -0.25</pose><geometry><box><size>0.30 0.55 1.90</size></box></geometry><material><ambient>0.92 0.92 0.92 1</ambient><diffuse>0.92 0.92 0.92 1</diffuse></material></visual>
+        <collision name="beacon_northeast_collision"><pose>2.25 2.15 0.95 0 0 -0.25</pose><geometry><box><size>0.30 0.55 1.90</size></box></geometry></collision>
+        <visual name="beacon_southeast_visual"><pose>2.20 -2.25 0.72 0 0 0.55</pose><geometry><box><size>0.62 0.32 1.44</size></box></geometry><material><ambient>0.25 0.15 0.95 1</ambient><diffuse>0.25 0.15 0.95 1</diffuse></material></visual>
+        <collision name="beacon_southeast_collision"><pose>2.20 -2.25 0.72 0 0 0.55</pose><geometry><box><size>0.62 0.32 1.44</size></box></geometry></collision>
+
+        <!-- A 12 m bounded horizon; each cardinal direction has a unique hue. -->
+        <visual name="wall_north_visual"><pose>0 6 0.65 0 0 0</pose><geometry><box><size>12 0.12 1.30</size></box></geometry><material><ambient>0.12 0.35 0.85 1</ambient><diffuse>0.12 0.35 0.85 1</diffuse></material></visual>
+        <collision name="wall_north_collision"><pose>0 6 0.65 0 0 0</pose><geometry><box><size>12 0.12 1.30</size></box></geometry></collision>
+        <visual name="wall_south_visual"><pose>0 -6 0.65 0 0 0</pose><geometry><box><size>12 0.12 1.30</size></box></geometry><material><ambient>0.85 0.55 0.08 1</ambient><diffuse>0.85 0.55 0.08 1</diffuse></material></visual>
+        <collision name="wall_south_collision"><pose>0 -6 0.65 0 0 0</pose><geometry><box><size>12 0.12 1.30</size></box></geometry></collision>
+        <visual name="wall_east_visual"><pose>6 0 0.65 0 0 0</pose><geometry><box><size>0.12 12 1.30</size></box></geometry><material><ambient>0.75 0.12 0.10 1</ambient><diffuse>0.75 0.12 0.10 1</diffuse></material></visual>
+        <collision name="wall_east_collision"><pose>6 0 0.65 0 0 0</pose><geometry><box><size>0.12 12 1.30</size></box></geometry></collision>
+        <visual name="wall_west_visual"><pose>-6 0 0.65 0 0 0</pose><geometry><box><size>0.12 12 1.30</size></box></geometry><material><ambient>0.12 0.65 0.20 1</ambient><diffuse>0.12 0.65 0.20 1</diffuse></material></visual>
+        <collision name="wall_west_collision"><pose>-6 0 0.65 0 0 0</pose><geometry><box><size>0.12 12 1.30</size></box></geometry></collision>
+      </link>
+    </model>
+
     <!-- Eight anonymous dynamic objects begin on a 0.8 m ring around the dog.
          The environment node moves them independently and expands the ring
          after verified physical contacts.  Model names and coordinates never
