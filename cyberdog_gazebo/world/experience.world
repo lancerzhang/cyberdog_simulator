@@ -1,0 +1,59 @@
+<?xml version="1.0" ?>
+<sdf version="1.6">
+  <world name="earth">
+    <physics type="ode">
+      <real_time_update_rate>1000</real_time_update_rate>
+      <max_step_size>0.001</max_step_size>
+      <ode><constraints><cfm>0.00001</cfm></constraints></ode>
+    </physics>
+    <include><uri>model://sun</uri></include>
+    <include><uri>model://ground_plane</uri></include>
+
+    <!-- One anonymous, stationary source of internal replenishment. Its model
+         name and pose remain inside Gazebo and never enter SLV6 telemetry. -->
+    <model name="charging_ball">
+      <static>true</static>
+      <pose>0.48 0 0.12 0 0 0</pose>
+      <link name="body">
+        <collision name="collision">
+          <geometry><sphere><radius>0.12</radius></sphere></geometry>
+        </collision>
+        <visual name="visual">
+          <geometry><sphere><radius>0.12</radius></sphere></geometry>
+          <material>
+            <ambient>0.75 0.08 0.08 1</ambient>
+            <diffuse>0.85 0.10 0.10 1</diffuse>
+          </material>
+        </visual>
+        <sensor name="contact" type="contact">
+          <always_on>true</always_on>
+          <update_rate>100</update_rate>
+          <contact><collision>collision</collision></contact>
+          <plugin name="charging_contact" filename="libgazebo_ros_bumper.so">
+            <ros>
+              <namespace>/cyberdog</namespace>
+              <remapping>bumper_states:=charging_contact</remapping>
+            </ros>
+            <frame_name>world</frame_name>
+          </plugin>
+        </sensor>
+      </link>
+    </model>
+
+    <!-- Distant neutral boundary: enough optical structure for self-motion,
+         without near-field coloured landmarks or curriculum objects. -->
+    <model name="neutral_boundary">
+      <static>true</static>
+      <link name="walls">
+        <collision name="north"><pose>0 4 0.5 0 0 0</pose><geometry><box><size>8 0.05 1</size></box></geometry></collision>
+        <collision name="south"><pose>0 -4 0.5 0 0 0</pose><geometry><box><size>8 0.05 1</size></box></geometry></collision>
+        <collision name="east"><pose>4 0 0.5 0 0 0</pose><geometry><box><size>0.05 8 1</size></box></geometry></collision>
+        <collision name="west"><pose>-4 0 0.5 0 0 0</pose><geometry><box><size>0.05 8 1</size></box></geometry></collision>
+        <visual name="north_visual"><pose>0 4 0.5 0 0 0</pose><geometry><box><size>8 0.05 1</size></box></geometry><material><ambient>.35 .35 .35 1</ambient><diffuse>.35 .35 .35 1</diffuse></material></visual>
+        <visual name="south_visual"><pose>0 -4 0.5 0 0 0</pose><geometry><box><size>8 0.05 1</size></box></geometry><material><ambient>.35 .35 .35 1</ambient><diffuse>.35 .35 .35 1</diffuse></material></visual>
+        <visual name="east_visual"><pose>4 0 0.5 0 0 0</pose><geometry><box><size>0.05 8 1</size></box></geometry><material><ambient>.35 .35 .35 1</ambient><diffuse>.35 .35 .35 1</diffuse></material></visual>
+        <visual name="west_visual"><pose>-4 0 0.5 0 0 0</pose><geometry><box><size>0.05 8 1</size></box></geometry><material><ambient>.35 .35 .35 1</ambient><diffuse>.35 .35 .35 1</diffuse></material></visual>
+      </link>
+    </model>
+  </world>
+</sdf>

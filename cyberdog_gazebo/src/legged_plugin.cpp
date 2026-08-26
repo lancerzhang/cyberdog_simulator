@@ -80,6 +80,12 @@ namespace gazebo
     v11_torque_sub_ = force_node_->create_subscription<cyberdog_msg::msg::YamlParam>(
         "v11_joint_torque", 10,
         std::bind(&LeggedPlugin::V11TorqueHandler, this, std::placeholders::_1));
+    experience_reset_sub_ =
+        force_node_->create_subscription<cyberdog_msg::msg::YamlParam>(
+            "experience_reset_request", rclcpp::QoS(1).reliable(),
+            std::bind(
+                &LeggedPlugin::ExperienceResetHandler, this,
+                std::placeholders::_1));
     v13_teacher_command_pub_ =
         force_node_->create_publisher<cyberdog_msg::msg::YamlParam>(
             "v13_teacher_joint_command",
@@ -92,6 +98,10 @@ namespace gazebo
         force_node_->create_publisher<cyberdog_msg::msg::YamlParam>(
             "v13_torque_safety",
             rclcpp::QoS(10).reliable());
+    experience_reset_complete_pub_ =
+        force_node_->create_publisher<cyberdog_msg::msg::YamlParam>(
+            "experience_reset_complete",
+            rclcpp::QoS(1).reliable());
     node_executor_->AddNode(force_node_);
 
     // Initialize the sender and recieve of simulator parameters
@@ -141,10 +151,15 @@ namespace gazebo
 
     // iterate over Gazebo model Joint vector and store Joint pointers in a map
     const gazebo::physics::Joint_V &joints = model_->GetJoints();
+    experience_initial_model_pose_ = model_->WorldPose();
+    if (auto ball = model_->GetWorld()->ModelByName("charging_ball"))
+      experience_initial_ball_pose_ = ball->WorldPose();
     for (unsigned int i = 0; i < joints.size(); i++) {
       std::string joint_name = joints[i]->GetName();
       joint_names_.push_back(joint_name);
       joint_map_[joint_name] = model_->GetJoint(joint_name);
+      experience_initial_joint_positions_.push_back(
+          joints[i]->Position(0));
       std::cout << "Joint # " << i << " - " << joint_name << std::endl;
     }
 
@@ -203,6 +218,12 @@ namespace gazebo
 
     GetJointStates();
 
+    if (experience_reset_active_generation_) {
+      UpdateExperienceReset();
+      frequency_counter_ = 0;
+      return;
+    }
+
     if(frequency_counter_<2)
     {
       SetJointCom();
@@ -211,9 +232,6 @@ namespace gazebo
     
     // Send data of robot state by sharedmemory to contorl program 
     SendSMData();
-
-    // Received and set joint command of robot from control program 
-    SetJointCom();
 
     // Get contact force from foot contact sensor
     if(use_force_contact_sensor_) {
@@ -226,11 +244,112 @@ namespace gazebo
     // Receive ros topic
     node_executor_->ReceiveTopic();
 
+    // A reset owns one complete physical update: no controller command or
+    // external force can leak across its generation boundary.
+    if (UpdateExperienceReset()) {
+      frequency_counter_ = 0;
+      return;
+    }
+
+    // Received and set joint command of robot from control program
+    SetJointCom();
+
     // Apply force to the links of robot if command is received 
     ApplyForce();
 
     frequency_counter_=0; 
 
+  }
+
+  void LeggedPlugin::ExperienceResetHandler(
+      const cyberdog_msg::msg::YamlParam::SharedPtr msg)
+  {
+    if (msg->name != "experience_reset_request") return;
+    std::lock_guard<std::mutex> guard(experience_reset_mutex_);
+    experience_reset_requested_generation_ = std::max<int64_t>(
+        experience_reset_requested_generation_, msg->s64_value);
+  }
+
+  bool LeggedPlugin::UpdateExperienceReset()
+  {
+    int64_t requested = 0;
+    {
+      std::lock_guard<std::mutex> guard(experience_reset_mutex_);
+      requested = experience_reset_requested_generation_;
+    }
+    if (!experience_reset_active_generation_ && requested <= 0) return false;
+    if (!experience_reset_active_generation_) {
+      experience_reset_active_generation_ = requested;
+      experience_reset_pose_applied_ = false;
+      experience_reset_stable_since_ = 0.0;
+    }
+
+    {
+      std::lock_guard<std::mutex> guard(v13_torque_mutex_);
+      v11_torque_.fill(0.0);
+      v11_torque_mask_ = 0;
+      v11_torque_residual_ = false;
+      v11_torque_damping_ = false;
+    }
+    for (const auto &joint : model_->GetJoints())
+      joint->SetForce(0, 0.0);
+
+    if (!experience_reset_pose_applied_) {
+      model_->SetWorldPose(experience_initial_model_pose_);
+      model_->SetLinearVel(ignition::math::Vector3d::Zero);
+      model_->SetAngularVel(ignition::math::Vector3d::Zero);
+      for (size_t index = 0;
+           index < joint_names_.size()
+           && index < experience_initial_joint_positions_.size(); ++index) {
+        joint_map_[joint_names_[index]]->SetPosition(
+            0, experience_initial_joint_positions_[index], true);
+        joint_map_[joint_names_[index]]->SetVelocity(0, 0.0);
+      }
+      for (const auto &link : model_->GetLinks()) {
+        link->SetLinearVel(ignition::math::Vector3d::Zero);
+        link->SetAngularVel(ignition::math::Vector3d::Zero);
+      }
+      if (auto ball = model_->GetWorld()->ModelByName("charging_ball")) {
+        ball->SetWorldPose(experience_initial_ball_pose_);
+        ball->SetLinearVel(ignition::math::Vector3d::Zero);
+        ball->SetAngularVel(ignition::math::Vector3d::Zero);
+      }
+      experience_reset_pose_applied_ = true;
+      return true;
+    }
+
+    GetJointStates();
+    double maximum_speed = 0.0;
+    for (const double value : dq_)
+      maximum_speed = std::max(maximum_speed, std::abs(value));
+    const double now = model_->GetWorld()->SimTime().Double();
+    if (maximum_speed <= 0.05) {
+      if (experience_reset_stable_since_ <= 0.0)
+        experience_reset_stable_since_ = now;
+    } else {
+      experience_reset_stable_since_ = 0.0;
+    }
+    if (
+        experience_reset_stable_since_ > 0.0
+        && now - experience_reset_stable_since_ >= 0.5
+    ) {
+      cyberdog_msg::msg::YamlParam complete;
+      complete.name = "experience_reset_complete";
+      complete.kind = cyberdog_msg::msg::YamlParam::VEC_X_DOUBLE;
+      complete.s64_value = experience_reset_active_generation_;
+      experience_reset_complete_pub_->publish(complete);
+      {
+        std::lock_guard<std::mutex> guard(experience_reset_mutex_);
+        if (
+            experience_reset_requested_generation_
+            == experience_reset_active_generation_
+        ) experience_reset_requested_generation_ = 0;
+      }
+      experience_reset_active_generation_ = 0;
+      experience_reset_pose_applied_ = false;
+      experience_reset_stable_since_ = 0.0;
+    }
+    return true;
   }
 
   void LeggedPlugin::GetJointStates(){

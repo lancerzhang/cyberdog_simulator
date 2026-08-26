@@ -91,6 +91,8 @@ namespace gazebo
     void SetJointCom();
 
     void V11TorqueHandler(const cyberdog_msg::msg::YamlParam::SharedPtr msg);
+    void ExperienceResetHandler(const cyberdog_msg::msg::YamlParam::SharedPtr msg);
+    bool UpdateExperienceReset();
 
     /**
      * @brief Handle gamepad command lcm messages 
@@ -152,12 +154,16 @@ namespace gazebo
     std::shared_ptr<GazeboNode> force_node_;
     rclcpp::Subscription<cyberdog_msg::msg::ApplyForce>::SharedPtr for_sub_;    
     rclcpp::Subscription<cyberdog_msg::msg::YamlParam>::SharedPtr v11_torque_sub_;
+    rclcpp::Subscription<cyberdog_msg::msg::YamlParam>::SharedPtr
+        experience_reset_sub_;
     rclcpp::Publisher<cyberdog_msg::msg::YamlParam>::SharedPtr
         v13_teacher_command_pub_;
     rclcpp::Publisher<cyberdog_msg::msg::YamlParam>::SharedPtr
         v13_foot_force_pub_;
     rclcpp::Publisher<cyberdog_msg::msg::YamlParam>::SharedPtr
         v13_torque_safety_pub_;
+    rclcpp::Publisher<cyberdog_msg::msg::YamlParam>::SharedPtr
+        experience_reset_complete_pub_;
     std::array<double, 12> v11_torque_{};
     uint16_t v11_torque_mask_{};
     bool v11_torque_residual_{};
@@ -176,6 +182,14 @@ namespace gazebo
     std::array<uint32_t, 12> v13_positive_power_steps_{};
     uint32_t v13_safety_sequence_{};
     std::mutex v13_torque_mutex_;
+    std::mutex experience_reset_mutex_;
+    int64_t experience_reset_requested_generation_{};
+    int64_t experience_reset_active_generation_{};
+    double experience_reset_stable_since_{};
+    bool experience_reset_pose_applied_{};
+    ignition::math::Pose3d experience_initial_model_pose_;
+    ignition::math::Pose3d experience_initial_ball_pose_;
+    std::vector<double> experience_initial_joint_positions_;
     static constexpr int v13_torque_safety_schema_ = 2;
     _apply_force apply_force_;
 
