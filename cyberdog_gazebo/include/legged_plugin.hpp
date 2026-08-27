@@ -19,6 +19,7 @@
 #include <chrono>
 #include <cstdint>
 #include <mutex>
+#include <netinet/in.h>
 
 #include <gazebo/gazebo.hh>
 #include <gazebo/physics/physics.hh>
@@ -91,7 +92,12 @@ namespace gazebo
     void SetJointCom();
 
     void V11TorqueHandler(const cyberdog_msg::msg::YamlParam::SharedPtr msg);
+    void ApplyV11Torque(
+        const std::array<double, 12> &torque, uint16_t flags,
+        int64_t episode, double max_delta_rad);
     void ExperienceResetHandler(const cyberdog_msg::msg::YamlParam::SharedPtr msg);
+    void PollExperienceResetSocket();
+    void UpdateExperienceBaseline();
     bool UpdateExperienceReset();
 
     /**
@@ -187,6 +193,11 @@ namespace gazebo
     int64_t experience_reset_active_generation_{};
     double experience_reset_stable_since_{};
     bool experience_reset_pose_applied_{};
+    bool experience_baseline_ready_{};
+    double experience_baseline_stable_since_{};
+    int experience_reset_socket_{-1};
+    sockaddr_in experience_reset_peer_{};
+    socklen_t experience_reset_peer_length_{sizeof(experience_reset_peer_)};
     ignition::math::Pose3d experience_initial_model_pose_;
     ignition::math::Pose3d experience_initial_ball_pose_;
     std::vector<double> experience_initial_joint_positions_;

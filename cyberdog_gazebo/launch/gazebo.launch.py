@@ -57,10 +57,10 @@ def launch_setup(context, *args, **kwargs):
                                        'DEBUG': hang_robot, 'USE_LIDAR': use_lidar}).toprettyxml(indent='  ')
 
     # spawn
-    # Leave a 0.62 m collision gap to the charging ball while preserving the
+    # Leave a small collision-free gap to the charging ball while preserving the
     # world's audited ball coordinate x=0.48 m. The ball remains comfortably
     # inside the forward camera at startup.
-    spawn_x = -0.14 if wname == 'experience' else 0
+    spawn_x = -0.013 if wname == 'experience' else 0
     spawn_entity_message_contents = "'{initial_pose:{ position: {x: " + str(spawn_x) + ", y: 0, z: 0.31}, orientation: {x: 0.0, y: 0.0, z: 0.0, w: 1.0}},  name: \""+ rname + "\", xml: \"" + \
         urdf_contents.replace('"', '\\"') + "\"}'"
     spawn_entity = launch.actions.ExecuteProcess(

@@ -14,8 +14,29 @@
 
 #include "legged_plugin.hpp"
 
+#include <arpa/inet.h>
+#include <cstdlib>
+#include <cstring>
+#include <fcntl.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
 namespace gazebo
 {
+
+  namespace
+  {
+    constexpr uint32_t kExperienceTorqueMagic = 0x534c5431u;
+    struct ExperienceTorquePacket
+    {
+      uint32_t magic;
+      uint16_t flags;
+      uint16_t reserved;
+      int64_t episode;
+      double max_delta_rad;
+      double torque[12];
+    };
+  }
 
   // Register this plugin with the simulator
   GZ_REGISTER_MODEL_PLUGIN(LeggedPlugin)
@@ -102,6 +123,24 @@ namespace gazebo
         force_node_->create_publisher<cyberdog_msg::msg::YamlParam>(
             "experience_reset_complete",
             rclcpp::QoS(1).reliable());
+    experience_reset_socket_ = socket(AF_INET, SOCK_DGRAM, 0);
+    if (experience_reset_socket_ < 0)
+      throw std::runtime_error("failed to create experience reset socket");
+    const int socket_flags = fcntl(experience_reset_socket_, F_GETFL, 0);
+    fcntl(experience_reset_socket_, F_SETFL, socket_flags | O_NONBLOCK);
+    int reuse_address = 1;
+    setsockopt(
+        experience_reset_socket_, SOL_SOCKET, SO_REUSEADDR,
+        &reuse_address, sizeof(reuse_address));
+    sockaddr_in reset_address{};
+    reset_address.sin_family = AF_INET;
+    reset_address.sin_port = htons(17653);
+    reset_address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (bind(
+            experience_reset_socket_,
+            reinterpret_cast<sockaddr*>(&reset_address),
+            sizeof(reset_address)) != 0)
+      throw std::runtime_error("failed to bind experience reset socket");
     node_executor_->AddNode(force_node_);
 
     // Initialize the sender and recieve of simulator parameters
@@ -151,15 +190,12 @@ namespace gazebo
 
     // iterate over Gazebo model Joint vector and store Joint pointers in a map
     const gazebo::physics::Joint_V &joints = model_->GetJoints();
-    experience_initial_model_pose_ = model_->WorldPose();
     if (auto ball = model_->GetWorld()->ModelByName("charging_ball"))
       experience_initial_ball_pose_ = ball->WorldPose();
     for (unsigned int i = 0; i < joints.size(); i++) {
       std::string joint_name = joints[i]->GetName();
       joint_names_.push_back(joint_name);
       joint_map_[joint_name] = model_->GetJoint(joint_name);
-      experience_initial_joint_positions_.push_back(
-          joints[i]->Position(0));
       std::cout << "Joint # " << i << " - " << joint_name << std::endl;
     }
 
@@ -213,15 +249,27 @@ namespace gazebo
   // Called by the world update start event
   void LeggedPlugin::OnUpdate()
   {
+    PollExperienceResetSocket();
     // Matching gazebo update frequency with control program frequency
     frequency_counter_++;
 
     GetJointStates();
+    UpdateExperienceBaseline();
 
+    // Once a generation reset has started it owns every physics update, not
+    // merely the slower ROS/LCM update.  Stable telemetry is still emitted at
+    // the normal divided rate, but no controller command can cross the reset
+    // generation boundary.
     if (experience_reset_active_generation_) {
-      UpdateExperienceReset();
-      frequency_counter_ = 0;
-      return;
+      const bool pause_physics_cycle = UpdateExperienceReset();
+      if (frequency_counter_ >= 2) {
+        GetJointStates();
+        SendSMData();
+        if (use_force_contact_sensor_) GetContactForce4();
+        lcmhandler_->SendSimData(lcm_sim_handler_);
+        frequency_counter_ = 0;
+      }
+      if (pause_physics_cycle) return;
     }
 
     if(frequency_counter_<2)
@@ -270,6 +318,119 @@ namespace gazebo
         experience_reset_requested_generation_, msg->s64_value);
   }
 
+  void LeggedPlugin::PollExperienceResetSocket()
+  {
+    if (experience_reset_socket_ < 0) return;
+    while (true) {
+      alignas(ExperienceTorquePacket) char payload[512]{};
+      sockaddr_in peer{};
+      socklen_t peer_length = sizeof(peer);
+      const auto received = recvfrom(
+          experience_reset_socket_, payload, sizeof(payload) - 1, 0,
+          reinterpret_cast<sockaddr*>(&peer), &peer_length);
+      if (received <= 0) return;
+      if (received == static_cast<ssize_t>(sizeof(ExperienceTorquePacket))) {
+        ExperienceTorquePacket packet{};
+        std::memcpy(&packet, payload, sizeof(packet));
+        if (packet.magic == kExperienceTorqueMagic) {
+          std::array<double, 12> torque{};
+          std::copy(std::begin(packet.torque), std::end(packet.torque), torque.begin());
+          ApplyV11Torque(
+              torque, packet.flags, packet.episode, packet.max_delta_rad);
+          continue;
+        }
+      }
+      payload[received] = '\0';
+      static constexpr char disturbance_prefix[] = "SLPD1:";
+      if (std::strncmp(
+              payload, disturbance_prefix,
+              sizeof(disturbance_prefix) - 1) == 0) {
+        char *token_end = nullptr;
+        const int64_t token = std::strtoll(
+            payload + sizeof(disturbance_prefix) - 1, &token_end, 10);
+        if (token > 0 && token_end && *token_end == ':') {
+          char *roll_end = nullptr;
+          const double roll = std::strtod(token_end + 1, &roll_end);
+          if (roll_end && *roll_end == ':') {
+            char *rate_end = nullptr;
+            const double roll_rate = std::strtod(roll_end + 1, &rate_end);
+            if (std::isfinite(roll) && std::isfinite(roll_rate)) {
+              auto pose = model_->WorldPose();
+              const auto euler = pose.Rot().Euler();
+              pose.Pos().Z() = std::max(0.20, pose.Pos().Z());
+              pose.Rot() = ignition::math::Quaterniond(
+                  roll, euler.Y(), euler.Z());
+              model_->SetWorldPose(pose);
+              model_->SetAngularVel(
+                  ignition::math::Vector3d(roll_rate, 0.0, 0.0));
+              const std::string response =
+                  "SLPA1:" + std::to_string(token);
+              sendto(
+                  experience_reset_socket_, response.data(), response.size(), 0,
+                  reinterpret_cast<const sockaddr*>(&peer), peer_length);
+            }
+          }
+        }
+        continue;
+      }
+      static constexpr char prefix[] = "SLER1:";
+      if (std::strncmp(payload, prefix, sizeof(prefix) - 1) != 0) continue;
+      char *end = nullptr;
+      const int64_t generation = std::strtoll(
+          payload + sizeof(prefix) - 1, &end, 10);
+      if (generation <= 0 || end == payload + sizeof(prefix) - 1) continue;
+      {
+        std::lock_guard<std::mutex> guard(experience_reset_mutex_);
+        experience_reset_requested_generation_ = std::max<int64_t>(
+            experience_reset_requested_generation_, generation);
+        experience_reset_peer_ = peer;
+        experience_reset_peer_length_ = peer_length;
+      }
+    }
+  }
+
+  void LeggedPlugin::UpdateExperienceBaseline()
+  {
+    if (experience_baseline_ready_ || experience_reset_active_generation_)
+      return;
+    const auto pose = model_->WorldPose();
+    const auto linear_speed = model_->WorldLinearVel().Length();
+    const auto angular_speed = model_->WorldAngularVel().Length();
+    double maximum_joint_speed = 0.0;
+    for (const double value : dq_)
+      maximum_joint_speed = std::max(maximum_joint_speed, std::abs(value));
+    const double now = model_->GetWorld()->SimTime().Double();
+    // The experience curriculum starts with the dog stably prone.  The spawn
+    // pose is deliberately above the ground and must never become the reset
+    // baseline merely because it is motionless for the first few frames.
+    const bool stable_prone =
+        pose.Pos().Z() < 0.15
+        // Contact solvers produce brief sub-frame velocity spikes even when
+        // the prone body is visibly stationary.  Use the same settled
+        // envelope as reset/reflex handoff and require it continuously for
+        // 500 ms instead of demanding an unrealistically silent 1 kHz frame.
+        && linear_speed <= 0.25
+        && angular_speed <= 0.25
+        && maximum_joint_speed <= 0.25;
+    if (!stable_prone) {
+      experience_baseline_stable_since_ = 0.0;
+      return;
+    }
+    if (experience_baseline_stable_since_ <= 0.0) {
+      experience_baseline_stable_since_ = now;
+      return;
+    }
+    if (now - experience_baseline_stable_since_ < 0.5) return;
+    experience_initial_model_pose_ = pose;
+    experience_initial_joint_positions_.clear();
+    for (const auto &joint : model_->GetJoints())
+      experience_initial_joint_positions_.push_back(joint->Position(0));
+    experience_baseline_ready_ = true;
+    std::cout
+        << "[experience] stable reset baseline captured at sim_time="
+        << now << " z=" << pose.Pos().Z() << std::endl;
+  }
+
   bool LeggedPlugin::UpdateExperienceReset()
   {
     int64_t requested = 0;
@@ -279,6 +440,9 @@ namespace gazebo
     }
     if (!experience_reset_active_generation_ && requested <= 0) return false;
     if (!experience_reset_active_generation_) {
+      // Keep the request pending until the startup fall/controller transient
+      // has produced a real, stable prone baseline.
+      if (!experience_baseline_ready_) return false;
       experience_reset_active_generation_ = requested;
       experience_reset_pose_applied_ = false;
       experience_reset_stable_since_ = 0.0;
@@ -289,7 +453,10 @@ namespace gazebo
       v11_torque_.fill(0.0);
       v11_torque_mask_ = 0;
       v11_torque_residual_ = false;
-      v11_torque_damping_ = false;
+      // Keep the final-force layer in its dissipative mode while telemetry is
+      // settling.  Disabling this flag would hand the joints back to the
+      // normal controller and can prevent 500 ms of continuous stability.
+      v11_torque_damping_ = true;
     }
     for (const auto &joint : model_->GetJoints())
       joint->SetForce(0, 0.0);
@@ -318,12 +485,22 @@ namespace gazebo
       return true;
     }
 
+    // After the single pose-application cycle, let normal contact physics and
+    // the final dissipative layer run.  Stability must be observed, not
+    // manufactured by zeroing every velocity until the completion message.
     GetJointStates();
     double maximum_speed = 0.0;
     for (const double value : dq_)
       maximum_speed = std::max(maximum_speed, std::abs(value));
+    maximum_speed = std::max(
+        maximum_speed, model_->WorldLinearVel().Length());
+    maximum_speed = std::max(
+        maximum_speed, model_->WorldAngularVel().Length());
     const double now = model_->GetWorld()->SimTime().Double();
-    if (maximum_speed <= 0.05) {
+    // Below 0.25 rad/s is the same settled envelope used by the bridge's
+    // safety recovery.  Requiring 0.05 rad/s made contact jitter prevent an
+    // otherwise stationary prone robot from ever completing a reset.
+    if (maximum_speed <= 0.25) {
       if (experience_reset_stable_since_ <= 0.0)
         experience_reset_stable_since_ = now;
     } else {
@@ -338,6 +515,14 @@ namespace gazebo
       complete.kind = cyberdog_msg::msg::YamlParam::VEC_X_DOUBLE;
       complete.s64_value = experience_reset_active_generation_;
       experience_reset_complete_pub_->publish(complete);
+      if (experience_reset_socket_ >= 0) {
+        const std::string response =
+            "SLEC1:" + std::to_string(experience_reset_active_generation_);
+        sendto(
+            experience_reset_socket_, response.data(), response.size(), 0,
+            reinterpret_cast<const sockaddr*>(&experience_reset_peer_),
+            experience_reset_peer_length_);
+      }
       {
         std::lock_guard<std::mutex> guard(experience_reset_mutex_);
         if (
@@ -348,8 +533,11 @@ namespace gazebo
       experience_reset_active_generation_ = 0;
       experience_reset_pose_applied_ = false;
       experience_reset_stable_since_ = 0.0;
+      return false;
     }
-    return true;
+    // Only the pose-application cycle is fully paused. During the 500 ms
+    // stability window, SetJointCom continues the simulator's pure damper.
+    return false;
   }
 
   void LeggedPlugin::GetJointStates(){
@@ -691,12 +879,22 @@ namespace gazebo
   {
     if (msg->name != "v11_joint_torque" || msg->kind != cyberdog_msg::msg::YamlParam::VEC_X_DOUBLE)
       return;
+    std::array<double, 12> torque{};
+    for (size_t i = 0; i < torque.size(); ++i)
+      torque[i] = msg->vecxd_value[i];
+    ApplyV11Torque(
+        torque, static_cast<uint16_t>(msg->s64_value),
+        msg->is_user, msg->double_value);
+  }
+
+  void LeggedPlugin::ApplyV11Torque(
+      const std::array<double, 12> &torque, uint16_t flags,
+      int64_t requested_episode, double max_delta_rad)
+  {
     std::lock_guard<std::mutex> guard(v13_torque_mutex_);
     for (size_t i = 0; i < v11_torque_.size(); ++i)
-      v11_torque_[i] = msg->vecxd_value[i];
-    const uint16_t flags = static_cast<uint16_t>(msg->s64_value);
+      v11_torque_[i] = torque[i];
     const uint16_t requested_mask = flags & 0x0fff;
-    const int64_t requested_episode = msg->is_user;
     const bool new_episode = requested_episode != v13_episode_id_;
     if (new_episode && requested_mask) {
       for (int logical = 0; logical < 12; ++logical) {
@@ -706,7 +904,7 @@ namespace gazebo
       }
     }
     v13_episode_id_ = requested_episode;
-    v13_max_delta_rad_ = std::max(0.0, msg->double_value);
+    v13_max_delta_rad_ = std::max(0.0, max_delta_rad);
     v11_torque_mask_ =
         (v13_recovery_mask_ || requested_episode == v13_blocked_episode_id_)
         ? 0 : requested_mask;
