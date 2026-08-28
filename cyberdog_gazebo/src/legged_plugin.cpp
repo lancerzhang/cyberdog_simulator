@@ -41,47 +41,42 @@ namespace gazebo
   // Register this plugin with the simulator
   GZ_REGISTER_MODEL_PLUGIN(LeggedPlugin)
 
-  _contact_force GetContactForce(const msgs::Contacts &contacts)
-  { 
-    Eigen::Vector3d force;
+  _contact_force GetContactForce(
+      const msgs::Contacts &contacts, const std::string &model_name)
+  {
+    Eigen::Vector3d force = Eigen::Vector3d::Zero();
     std::string parent_name;
-    unsigned int count_ = contacts.contact_size();
-    for (unsigned int i = 0; i < count_; ++i) {
-
-      if (contacts.contact(i).position_size() != 1) {
-
-        std::cerr << "Contact count isn't correct!!!!" << std::endl;
+    const std::string marker = model_name + "::";
+    unsigned int matched = 0;
+    for (int i = 0; i < contacts.contact_size(); ++i) {
+      const auto &contact = contacts.contact(i);
+      for (int j = 0; j < contact.wrench_size(); ++j) {
+        const auto &wrench = contact.wrench(j);
+        const std::string first = wrench.body_1_name();
+        const std::string second = wrench.body_2_name();
+        const gazebo::msgs::Wrench *body_wrench = nullptr;
+        std::string scoped_link;
+        if (first.find(marker) != std::string::npos) {
+          body_wrench = &wrench.body_1_wrench();
+          scoped_link = first;
+        } else if (second.find(marker) != std::string::npos) {
+          body_wrench = &wrench.body_2_wrench();
+          scoped_link = second;
+        }
+        if (!body_wrench) continue;
+        force[0] += body_wrench->force().x();
+        force[1] += body_wrench->force().y();
+        force[2] += body_wrench->force().z();
+        ++matched;
+        if (parent_name.empty()) {
+          const auto begin = scoped_link.find(marker) + marker.size();
+          const auto end = scoped_link.find("::", begin);
+          parent_name = scoped_link.substr(begin, end - begin);
+        }
       }
-
-      for (int j = 0; j < contacts.contact(i).position_size(); ++j) {
-        force[0] += contacts.contact(i).wrench(0).body_1_wrench().force().x(); // Notice: the force is in local coordinate, not in world or base coordnate.
-        force[1] += contacts.contact(i).wrench(0).body_1_wrench().force().y();
-        force[2] += contacts.contact(i).wrench(0).body_1_wrench().force().z();
-      }
-            
     }
-    
-    if (count_ != 0) {
-      
-      force[0] = force[0] / double(count_);
-      force[1] = force[1] / double(count_);
-      force[2] = force[2] / double(count_);
-
-      
-      
-      parent_name = contacts.contact(0).wrench(0).body_1_name();
-      int index = parent_name.find("::");
-      parent_name = parent_name.substr(index+2,parent_name.length());
-      index = parent_name.find("::");
-      parent_name = parent_name.substr(0,index);  
-    }
-    else {
-      force[0] = 0;
-      force[1] = 0;
-      force[2] = 0;
-      parent_name = "";
-    }
-     
+    if (matched > 0) force /= double(matched);
+    else parent_name.clear();
     return {force, parent_name};
   }
 
@@ -316,6 +311,9 @@ namespace gazebo
     std::lock_guard<std::mutex> guard(experience_reset_mutex_);
     experience_reset_requested_generation_ = std::max<int64_t>(
         experience_reset_requested_generation_, msg->s64_value);
+    if (!msg->vecxd_value.empty() && std::isfinite(msg->vecxd_value[0]))
+      experience_reset_requested_charge_successes_ = std::max<int64_t>(
+          0, static_cast<int64_t>(msg->vecxd_value[0]));
   }
 
   void LeggedPlugin::PollExperienceResetSocket()
@@ -379,10 +377,17 @@ namespace gazebo
       const int64_t generation = std::strtoll(
           payload + sizeof(prefix) - 1, &end, 10);
       if (generation <= 0 || end == payload + sizeof(prefix) - 1) continue;
+      int64_t charge_successes = 0;
+      if (*end == ':') {
+        char *charge_end = nullptr;
+        charge_successes = std::max<int64_t>(
+            0, std::strtoll(end + 1, &charge_end, 10));
+      }
       {
         std::lock_guard<std::mutex> guard(experience_reset_mutex_);
         experience_reset_requested_generation_ = std::max<int64_t>(
             experience_reset_requested_generation_, generation);
+        experience_reset_requested_charge_successes_ = charge_successes;
         experience_reset_peer_ = peer;
         experience_reset_peer_length_ = peer_length;
       }
@@ -434,9 +439,12 @@ namespace gazebo
   bool LeggedPlugin::UpdateExperienceReset()
   {
     int64_t requested = 0;
+    int64_t requested_charge_successes = 0;
     {
       std::lock_guard<std::mutex> guard(experience_reset_mutex_);
       requested = experience_reset_requested_generation_;
+      requested_charge_successes =
+          experience_reset_requested_charge_successes_;
     }
     if (!experience_reset_active_generation_ && requested <= 0) return false;
     if (!experience_reset_active_generation_) {
@@ -444,6 +452,7 @@ namespace gazebo
       // has produced a real, stable prone baseline.
       if (!experience_baseline_ready_) return false;
       experience_reset_active_generation_ = requested;
+      experience_reset_active_charge_successes_ = requested_charge_successes;
       experience_reset_pose_applied_ = false;
       experience_reset_stable_since_ = 0.0;
     }
@@ -477,7 +486,14 @@ namespace gazebo
         link->SetAngularVel(ignition::math::Vector3d::Zero);
       }
       if (auto ball = model_->GetWorld()->ModelByName("charging_ball")) {
-        ball->SetWorldPose(experience_initial_ball_pose_);
+        auto ball_pose = experience_initial_ball_pose_;
+        // Environment-only curriculum: each verified contact moves the
+        // anonymous object 2.5 centimetres farther from the stable prone
+        // baseline, capped after twenty-four stages. No coordinate or stage is
+        // exposed to ThoughtLoop.
+        ball_pose.Pos().X() += 0.025 * std::min<int64_t>(
+            24, experience_reset_active_charge_successes_);
+        ball->SetWorldPose(ball_pose);
         ball->SetLinearVel(ignition::math::Vector3d::Zero);
         ball->SetAngularVel(ignition::math::Vector3d::Zero);
       }
@@ -528,9 +544,13 @@ namespace gazebo
         if (
             experience_reset_requested_generation_
             == experience_reset_active_generation_
-        ) experience_reset_requested_generation_ = 0;
+        ) {
+          experience_reset_requested_generation_ = 0;
+          experience_reset_requested_charge_successes_ = 0;
+        }
       }
       experience_reset_active_generation_ = 0;
+      experience_reset_active_charge_successes_ = 0;
       experience_reset_pose_applied_ = false;
       experience_reset_stable_since_ = 0.0;
       return false;
@@ -925,10 +945,11 @@ namespace gazebo
     _contact_force contact_force_hl_;
     _contact_force contact_force_hr_;
 
-    contact_force_fl_= GetContactForce(contact_sensor_fl_->Contacts());
-    contact_force_fr_= GetContactForce(contact_sensor_fr_->Contacts());
-    contact_force_hl_= GetContactForce(contact_sensor_hl_->Contacts());
-    contact_force_hr_= GetContactForce(contact_sensor_hr_->Contacts());
+    const auto model_name = model_->GetName();
+    contact_force_fl_= GetContactForce(contact_sensor_fl_->Contacts(), model_name);
+    contact_force_fr_= GetContactForce(contact_sensor_fr_->Contacts(), model_name);
+    contact_force_hl_= GetContactForce(contact_sensor_hl_->Contacts(), model_name);
+    contact_force_hr_= GetContactForce(contact_sensor_hr_->Contacts(), model_name);
 
     // Transfer contact forces to body coordnate
     for(unsigned int i=0; i<3; i++) {
@@ -952,6 +973,11 @@ namespace gazebo
       else{
         auto parent_link = model_->GetLink(_contact_force.parent_name);
         ignition::math::Pose3d parent_pose;
+        if (!parent_link) {
+          force << 0, 0, 0;
+          foot_counter_ ++;
+          return force;
+        }
         parent_pose = parent_link->WorldPose();
         Eigen::Quaterniond q(
                            parent_pose.Rot().W(),                                                 

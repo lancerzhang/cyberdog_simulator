@@ -191,6 +191,8 @@ namespace gazebo
     std::mutex experience_reset_mutex_;
     int64_t experience_reset_requested_generation_{};
     int64_t experience_reset_active_generation_{};
+    int64_t experience_reset_requested_charge_successes_{};
+    int64_t experience_reset_active_charge_successes_{};
     double experience_reset_stable_since_{};
     bool experience_reset_pose_applied_{};
     bool experience_baseline_ready_{};
